@@ -1,3 +1,5 @@
+import type { Payload } from 'payload'
+
 export interface LlmsTxtCollectionConfig {
   /** Collection slug, e.g. 'posts' */
   slug: string
@@ -13,8 +15,21 @@ export interface LlmsTxtCollectionConfig {
    * Name of a richText field to convert to Markdown for llms-full.txt.
    * Omit for collections without a single richText field (e.g. block-based layouts) —
    * those entries still appear in the index, just without full-text content.
+   * Converted with the field's own Lexical editor config, so custom features and blocks are supported.
    */
   contentField?: string
+  /**
+   * Custom Markdown for llms-full.txt, used instead of the built-in Lexical conversion.
+   * Runs for every document, with or without `contentField` — use it to serialize custom
+   * blocks, combine several fields, or handle block-based layouts. `data` is the value of
+   * `contentField` (`undefined` when it's not set). An empty result falls back to `descriptionField`.
+   */
+  contentToMarkdown?: (args: {
+    payload: Payload
+    doc: Record<string, unknown>
+    data: unknown
+    collection: string
+  }) => string | Promise<string>
   /** Build the public URL for a document. */
   urlPath: (doc: Record<string, unknown>) => string
   /**

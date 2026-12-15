@@ -1,4 +1,5 @@
-import type { Payload } from 'payload'
+import type { SanitizedServerEditorConfig } from '@payloadcms/richtext-lexical'
+import type { Payload, RichTextField } from 'payload'
 
 import type { LlmsTxtCollectionConfig, LlmsTxtPluginOptions, LlmsTxtSettingsData } from './types.js'
 import { getSettingsGlobalSlug } from './globals/LlmsTxtSettings.js'
@@ -21,6 +22,29 @@ function resolveDescription(
     if (value) return value
   }
   return undefined
+}
+
+/**
+ * Resolves the Lexical editor config of the collection's `contentField`, so custom features
+ * and blocks serialize. Falls back to the default editor config when the field can't be
+ * found or has no Lexical editor of its own. `@payloadcms/richtext-lexical` is only loaded
+ * when this is called.
+ */
+async function resolveEditorConfig(
+  payload: Payload,
+  collectionConfig: LlmsTxtCollectionConfig,
+): Promise<SanitizedServerEditorConfig> {
+  const { editorConfigFactory } = await import('@payloadcms/richtext-lexical')
+
+  const field = payload.collections?.[collectionConfig.slug as keyof Payload['collections']]?.config.flattenedFields?.find(
+    (candidate) => candidate.name === collectionConfig.contentField && candidate.type === 'richText',
+  )
+
+  return (
+    (field && 'editor' in field && field.editor
+      ? editorConfigFactory.fromField({ field: field as RichTextField })
+      : undefined) ?? editorConfigFactory.default({ config: payload.config })
+  )
 }
 
 function labelFor(config: LlmsTxtCollectionConfig): string {
@@ -104,12 +128,11 @@ export async function generateLlmsFullTxt(payload: Payload, options: LlmsTxtPlug
   const lines: string[] = [`# ${options.siteName}`, '']
   if (intro) lines.push(`> ${intro}`, '')
 
-  const { convertLexicalToMarkdown, editorConfigFactory } = await import('@payloadcms/richtext-lexical')
-  const editorConfig = await editorConfigFactory.default({ config: payload.config })
-
   for (const collectionConfig of options.collections) {
     const docs = await fetchDocs(payload, collectionConfig, limit)
     if (docs.length === 0) continue
+
+    let editorConfig: Promise<SanitizedServerEditorConfig> | undefined
 
     for (const doc of docs) {
       const title = getFieldValue(doc, collectionConfig.titleField ?? 'title') ?? 'Untitled'
@@ -121,21 +144,32 @@ export async function generateLlmsFullTxt(payload: Payload, options: LlmsTxtPlug
         ? (doc as Record<string, unknown>)[collectionConfig.contentField]
         : undefined
 
-      if (richTextData) {
-        try {
-          const markdown = convertLexicalToMarkdown({
-            data: richTextData as Parameters<typeof convertLexicalToMarkdown>[0]['data'],
-            editorConfig,
+      let markdown: string | undefined
+      try {
+        if (collectionConfig.contentToMarkdown) {
+          markdown = await collectionConfig.contentToMarkdown({
+            payload,
+            doc,
+            data: richTextData,
+            collection: collectionConfig.slug,
           })
-          lines.push(markdown, '')
-        } catch {
-          const description = resolveDescription(doc, collectionConfig.descriptionField)
-          if (description) lines.push(description, '')
+        } else if (richTextData) {
+          const { convertLexicalToMarkdown } = await import('@payloadcms/richtext-lexical')
+          editorConfig ??= resolveEditorConfig(payload, collectionConfig)
+          markdown = convertLexicalToMarkdown({
+            data: richTextData as Parameters<typeof convertLexicalToMarkdown>[0]['data'],
+            editorConfig: await editorConfig,
+          })
         }
-      } else {
-        const description = resolveDescription(doc, collectionConfig.descriptionField)
-        if (description) lines.push(description, '')
+      } catch (err) {
+        payload.logger?.error({
+          err,
+          msg: `llms-full.txt: failed to convert "${title}" (${collectionConfig.slug}) to Markdown`,
+        })
       }
+
+      const content = markdown?.trim() ? markdown : resolveDescription(doc, collectionConfig.descriptionField)
+      if (content) lines.push(content, '')
     }
   }
 
