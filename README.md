@@ -37,7 +37,8 @@ export default buildConfig({
           slug: 'pages',
           urlPath: (doc) => `/${doc.slug}`,
           // no contentField for block-based layouts — the page still appears in the
-          // index, just without full-text content in llms-full.txt
+          // index, just without full-text content in llms-full.txt. Add `contentToMarkdown`
+          // (see below) to include it.
         },
       ],
     }),
@@ -89,14 +90,35 @@ For non-Next.js consumers, the plugin also registers `GET /llms.txt` and `GET /l
 | `titleField`         | `string`                            | `'title'`      | Field used as the entry title.                                     |
 | `descriptionField`   | `string \| string[]`                | —              | Dot-path field used as the index description (e.g. `'meta.description'`), or an ordered array of fallback fields — the first one with a non-empty value wins (e.g. `['llmsDescription', 'meta.description']`). |
 | `contentField`       | `string`                            | —              | richText field name to convert to Markdown for `llms-full.txt`. Omit for block-based layouts (e.g. Payload's block-based Pages) — those entries stay index-only. |
+| `contentToMarkdown`  | `({ payload, doc, data, collection }) => string \| Promise<string>` | — | Builds the Markdown for `llms-full.txt` yourself, instead of the built-in Lexical conversion. `data` is the value of `contentField` (`undefined` when it isn't set). An empty result falls back to `descriptionField`. |
 | `urlPath`            | `(doc) => string`                   | —              | Builds the document's public path.                                 |
 | `publishedOnly`      | `boolean`                           | `true`         | Filter to `_status: 'published'`. Set `false` for collections without drafts/versions. |
 | `label`              | `string`                            | Capitalized slug | Section heading in the index.                                    |
 
+### Custom Markdown
+
+`contentField` is converted with the Lexical editor config of that field, so custom Lexical features are supported. Blocks and inline blocks are exported only when they define a `jsx` converter; blocks without one are left out of the Markdown, and a warning is logged once per block type. For block-based layouts, blocks without `jsx`, or content spread over several fields, use `contentToMarkdown`. It runs for every document in the collection, with or without `contentField`, and replaces the built-in conversion (including the handling of blocks above):
+
+```ts
+{
+  slug: 'pages',
+  urlPath: (doc) => `/${doc.slug}`,
+  contentToMarkdown: ({ doc }) =>
+    (doc.layout as { blockType: string; heading?: string }[])
+      .filter((block) => block.blockType === 'hero')
+      .map((block) => `# ${block.heading}`)
+      .join('\n\n'),
+}
+```
+
+`contentToMarkdown` receives the document as returned by `find` with `depth: 0`, so relationships and uploads are IDs, not populated documents. Its result is published as it is. If you query inside the callback with `payload.find`, note that the Local API skips access control unless you pass `overrideAccess: false`.
+
+If conversion throws, the error is logged with `payload.logger` and the entry falls back to `descriptionField`.
+
 ## Limitations
 
-- Block-based layout fields (e.g. Payload's Pages template with a `layout` array of blocks) aren't flattened to Markdown in v1 — configure `contentField` only for collections with a single richText field.
-- `llms-full.txt` uses `editorConfigFactory.default()` for Markdown conversion; highly custom per-field Lexical features may not fully round-trip.
+- Block-based layout fields (e.g. Payload's Pages template with a `layout` array of blocks) aren't flattened to Markdown automatically — use `contentToMarkdown` to serialize them.
+- `contentField` must name a top-level `richText` field of the collection. Fields nested in groups, arrays or blocks aren't looked up; handle them with `contentToMarkdown`.
 
 ## License
 
