@@ -24,27 +24,99 @@ function resolveDescription(
   return undefined
 }
 
+type LexicalNode = Record<string, unknown>
+
+interface ResolvedEditor {
+  editorConfig: SanitizedServerEditorConfig
+  /** Slugs of the blocks and inline blocks that define a `jsx` converter, the only ones that export. */
+  exportableBlocks: Set<string>
+}
+
+/**
+ * Collects the slugs of the blocks and inline blocks of an editor config that define a `jsx`
+ * converter. Payload registers a Markdown transformer only for those, every other block would
+ * be exported as the literal text "Block Field".
+ */
+function collectExportableBlocks(editorConfig: SanitizedServerEditorConfig): Set<string> {
+  const props = editorConfig.resolvedFeatureMap?.get?.('blocks')?.sanitizedServerFeatureProps as
+    | { blocks?: { slug: string; jsx?: unknown }[]; inlineBlocks?: { slug: string; jsx?: unknown }[] }
+    | undefined
+
+  const slugs = new Set<string>()
+  for (const block of [...(props?.blocks ?? []), ...(props?.inlineBlocks ?? [])]) {
+    if (block.jsx) slugs.add(block.slug)
+  }
+  return slugs
+}
+
+/**
+ * Returns a copy of the Lexical state without the `block` and `inlineBlock` nodes that can't be
+ * exported to Markdown (see `collectExportableBlocks`). The input is not mutated.
+ */
+function stripUnexportableBlocks(
+  data: unknown,
+  exportable: Set<string>,
+  onSkip: (blockType: string) => void,
+): unknown {
+  const walk = (node: unknown): unknown => {
+    if (!node || typeof node !== 'object') return node
+    const children = (node as LexicalNode).children
+    if (!Array.isArray(children)) return node
+    return {
+      ...(node as LexicalNode),
+      children: children
+        .filter((child: LexicalNode) => {
+          if (child?.type !== 'block' && child?.type !== 'inlineBlock') return true
+          const blockType = (child.fields as { blockType?: unknown } | undefined)?.blockType
+          if (typeof blockType === 'string' && exportable.has(blockType)) return true
+          onSkip(typeof blockType === 'string' ? blockType : 'unknown')
+          return false
+        })
+        .map(walk),
+    }
+  }
+
+  if (!data || typeof data !== 'object' || !('root' in data)) return data
+  return { ...data, root: walk((data as { root: unknown }).root) }
+}
+
 /**
  * Resolves the Lexical editor config of the collection's `contentField`, so custom features
  * and blocks serialize. Falls back to the default editor config when the field can't be
  * found or has no Lexical editor of its own. `@payloadcms/richtext-lexical` is only loaded
- * when this is called.
+ * when this is called. Failures are logged here, once, and resolve to `undefined`, so the
+ * entries fall back to their description.
  */
-async function resolveEditorConfig(
+async function resolveEditor(
   payload: Payload,
   collectionConfig: LlmsTxtCollectionConfig,
-): Promise<SanitizedServerEditorConfig> {
-  const { editorConfigFactory } = await import('@payloadcms/richtext-lexical')
+): Promise<ResolvedEditor | undefined> {
+  try {
+    const { editorConfigFactory } = await import('@payloadcms/richtext-lexical')
 
-  const field = payload.collections?.[collectionConfig.slug as keyof Payload['collections']]?.config.flattenedFields?.find(
-    (candidate) => candidate.name === collectionConfig.contentField && candidate.type === 'richText',
-  )
+    const field = payload.collections?.[collectionConfig.slug as keyof Payload['collections']]?.config.flattenedFields?.find(
+      (candidate) => candidate.name === collectionConfig.contentField && candidate.type === 'richText',
+    )
 
-  return (
-    (field && 'editor' in field && field.editor
-      ? editorConfigFactory.fromField({ field: field as RichTextField })
-      : undefined) ?? editorConfigFactory.default({ config: payload.config })
-  )
+    if (!field) {
+      payload.logger?.warn({
+        msg: `llms-full.txt: contentField "${collectionConfig.contentField}" is not a top-level richText field of "${collectionConfig.slug}", using the default editor config. Use contentToMarkdown for nested fields.`,
+      })
+    }
+
+    const editorConfig =
+      (field && 'editor' in field && field.editor
+        ? editorConfigFactory.fromField({ field: field as RichTextField })
+        : undefined) ?? (await editorConfigFactory.default({ config: payload.config }))
+
+    return { editorConfig, exportableBlocks: collectExportableBlocks(editorConfig) }
+  } catch (err) {
+    payload.logger?.error({
+      err,
+      msg: `llms-full.txt: failed to resolve the editor config for "${collectionConfig.slug}", its entries fall back to their description`,
+    })
+    return undefined
+  }
 }
 
 function labelFor(config: LlmsTxtCollectionConfig): string {
@@ -132,7 +204,8 @@ export async function generateLlmsFullTxt(payload: Payload, options: LlmsTxtPlug
     const docs = await fetchDocs(payload, collectionConfig, limit)
     if (docs.length === 0) continue
 
-    let editorConfig: Promise<SanitizedServerEditorConfig> | undefined
+    let editor: Promise<ResolvedEditor | undefined> | undefined
+    const skippedBlocks = new Set<string>()
 
     for (const doc of docs) {
       const title = getFieldValue(doc, collectionConfig.titleField ?? 'title') ?? 'Untitled'
@@ -155,11 +228,27 @@ export async function generateLlmsFullTxt(payload: Payload, options: LlmsTxtPlug
           })
         } else if (richTextData) {
           const { convertLexicalToMarkdown } = await import('@payloadcms/richtext-lexical')
-          editorConfig ??= resolveEditorConfig(payload, collectionConfig)
-          markdown = convertLexicalToMarkdown({
-            data: richTextData as Parameters<typeof convertLexicalToMarkdown>[0]['data'],
-            editorConfig: await editorConfig,
-          })
+          editor ??= resolveEditor(payload, collectionConfig)
+          const resolved = await editor
+          if (resolved) {
+            let removedBlocks = false
+            const data = stripUnexportableBlocks(richTextData, resolved.exportableBlocks, (blockType) => {
+              removedBlocks = true
+              if (skippedBlocks.has(blockType)) return
+              skippedBlocks.add(blockType)
+              payload.logger?.warn({
+                msg: `llms-full.txt: block "${blockType}" in "${collectionConfig.slug}" is left out of the Markdown because it has no \`jsx\` converter. Add \`jsx\` to the block, or use contentToMarkdown.`,
+              })
+            })
+            const rootChildren = (data as { root?: { children?: unknown } } | undefined)?.root?.children
+            // Lexical rejects an empty root, so when only unexportable blocks were there the description is used.
+            if (!removedBlocks || !Array.isArray(rootChildren) || rootChildren.length > 0) {
+              markdown = convertLexicalToMarkdown({
+                data: data as Parameters<typeof convertLexicalToMarkdown>[0]['data'],
+                editorConfig: resolved.editorConfig,
+              })
+            }
+          }
         }
       } catch (err) {
         payload.logger?.error({
@@ -168,7 +257,10 @@ export async function generateLlmsFullTxt(payload: Payload, options: LlmsTxtPlug
         })
       }
 
-      const content = markdown?.trim() ? markdown : resolveDescription(doc, collectionConfig.descriptionField)
+      const content =
+        typeof markdown === 'string' && markdown.trim()
+          ? markdown
+          : resolveDescription(doc, collectionConfig.descriptionField)
       if (content) lines.push(content, '')
     }
   }

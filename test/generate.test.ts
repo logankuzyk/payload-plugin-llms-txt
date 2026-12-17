@@ -45,7 +45,7 @@ function makeFakePayload({
   docsByCollection?: Record<string, Record<string, unknown>[]>
   global?: Record<string, unknown>
   collections?: Record<string, unknown>
-  logger?: { error: ReturnType<typeof vi.fn> }
+  logger?: { error: ReturnType<typeof vi.fn>; warn?: ReturnType<typeof vi.fn> }
 } = {}) {
   return {
     config: {},
@@ -441,5 +441,51 @@ describe('generateLlmsFullTxt contentToMarkdown', () => {
     const text = await generateLlmsFullTxt(payload, options)
 
     expect(text).toContain('Short summary')
+  })
+})
+
+describe('generateLlmsFullTxt hardening', () => {
+  const doc = { id: '10', title: 'Cool Project', slug: 'cool-project', content: { root: 'x' }, summary: 'Short summary' }
+  const entry = { slug: 'projects', descriptionField: 'summary', urlPath: (d: Record<string, unknown>) => `/projects/${d.slug}`, publishedOnly: false }
+
+  it('falls back to the description when contentToMarkdown returns a non-string', async () => {
+    const payload = makeFakePayload({ docsByCollection: { projects: [doc] } })
+    const options: LlmsTxtPluginOptions = {
+      ...baseOptions,
+      collections: [{ ...entry, contentToMarkdown: (() => ['a', 'b']) as never }],
+    }
+
+    const text = await generateLlmsFullTxt(payload, options)
+
+    expect(text).toContain('Short summary')
+  })
+
+  it('logs a config-resolution failure once and falls back to the description for every entry', async () => {
+    lexical.fieldEditorConfig.mockImplementationOnce(() => {
+      throw new Error('bad config')
+    })
+    const logger = { error: vi.fn(), warn: vi.fn() }
+    const payload = makeFakePayload({
+      docsByCollection: { projects: [doc, { ...doc, id: '11', slug: 'other' }] },
+      collections: { projects: { config: { flattenedFields: [{ name: 'content', type: 'richText', editor: {} }] } } },
+      logger,
+    })
+    const options: LlmsTxtPluginOptions = { ...baseOptions, collections: [{ ...entry, contentField: 'content' }] }
+
+    const text = await generateLlmsFullTxt(payload, options)
+
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(text.match(/Short summary/g)).toHaveLength(2)
+  })
+
+  it('warns when the contentField is not a top-level richText field', async () => {
+    const logger = { error: vi.fn(), warn: vi.fn() }
+    const payload = makeFakePayload({ docsByCollection: { projects: [doc] }, collections: {}, logger })
+    const options: LlmsTxtPluginOptions = { ...baseOptions, collections: [{ ...entry, contentField: 'content' }] }
+
+    await generateLlmsFullTxt(payload, options)
+
+    expect(logger.warn).toHaveBeenCalledTimes(1)
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ msg: expect.stringContaining('contentField "content"') }))
   })
 })

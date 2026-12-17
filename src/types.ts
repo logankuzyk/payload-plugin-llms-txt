@@ -15,7 +15,8 @@ export interface LlmsTxtCollectionConfig {
    * Name of a richText field to convert to Markdown for llms-full.txt.
    * Omit for collections without a single richText field (e.g. block-based layouts) —
    * those entries still appear in the index, just without full-text content.
-   * Converted with the field's own Lexical editor config, so custom features and blocks are supported.
+   * Converted with the field's own Lexical editor config, so custom features are supported. Blocks
+   * are exported only when they define a `jsx` converter; use `contentToMarkdown` for the rest.
    */
   contentField?: string
   /**

@@ -97,7 +97,7 @@ For non-Next.js consumers, the plugin also registers `GET /llms.txt` and `GET /l
 
 ### Custom Markdown
 
-`contentField` is converted with the Lexical editor config of that field, so custom features and blocks are supported. For block-based layouts, custom blocks, or content spread over several fields, use `contentToMarkdown`. It runs for every document in the collection, with or without `contentField`:
+`contentField` is converted with the Lexical editor config of that field, so custom Lexical features are supported. Blocks and inline blocks are exported only when they define a `jsx` converter; blocks without one are left out of the Markdown, and a warning is logged once per block type. For block-based layouts, blocks without `jsx`, or content spread over several fields, use `contentToMarkdown`. It runs for every document in the collection, with or without `contentField`, and replaces the built-in conversion (including the handling of blocks above):
 
 ```ts
 {
@@ -110,6 +110,8 @@ For non-Next.js consumers, the plugin also registers `GET /llms.txt` and `GET /l
       .join('\n\n'),
 }
 ```
+
+`contentToMarkdown` receives the document as returned by `find` with `depth: 0`, so relationships and uploads are IDs, not populated documents. Its result is published as it is. If you query inside the callback with `payload.find`, note that the Local API skips access control unless you pass `overrideAccess: false`.
 
 If conversion throws, the error is logged with `payload.logger` and the entry falls back to `descriptionField`.
 
