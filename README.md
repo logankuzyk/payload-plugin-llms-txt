@@ -70,6 +70,48 @@ export const GET = createLlmsFullTxtRouteHandler(config, {
 
 For non-Next.js consumers, the plugin also registers `GET /llms.txt` and `GET /llms-full.txt` under Payload's configured API route (e.g. `/api/llms.txt`) automatically.
 
+## Optional caching in Next.js 15
+
+Use the cached integration to share one feed configuration between Payload and the
+two Next.js routes. Register its plugin in place of `llmsTxtPlugin(options)`.
+
+```ts
+// llms-txt.ts
+import { createCachedLlmsTxt } from 'payload-plugin-llms-txt/next'
+import { options } from './llms-txt-options'
+
+export const llmsTxt = createCachedLlmsTxt(options, { revalidate: 3600 })
+```
+
+```ts
+// payload.config.ts
+import { llmsTxt } from './llms-txt'
+
+// Add llmsTxt.plugin to buildConfig({ plugins: [...] }).
+```
+
+```ts
+// app/llms.txt/route.ts
+import config from '@payload-config'
+import { llmsTxt } from '@/llms-txt'
+
+export const GET = llmsTxt.createLlmsTxtRouteHandler(config)
+```
+
+For `app/llms-full.txt/route.ts`, use `llmsTxt.createLlmsFullTxtRouteHandler(config)`.
+Use the handlers directly so the Next.js Data Cache controls freshness.
+
+Saves and deletions in configured collections, and saves to the feed settings
+Global, invalidate both files when performed through the Next.js-hosted CMS.
+Standalone scripts rely on time-based revalidation. The `revalidate` interval
+defaults to 3,600 seconds, and the first request after the interval can serve the
+old value while Next.js refreshes it. Set `context.disableRevalidate` on a Payload
+write to skip invalidation explicitly.
+
+To disable caching, use the original route factories and register
+`llmsTxtPlugin(options)` again. The Payload API endpoints always generate on
+request.
+
 ## Options
 
 | Option               | Type                                 | Default  | Description                                                              |
